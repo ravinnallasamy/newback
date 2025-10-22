@@ -9,7 +9,6 @@
  * Features:
  * - User registration and authentication
  * - Profile management
- * - Account activation via email
  * - Secure password storage
  */
 
@@ -54,22 +53,6 @@ const userSchema = new mongoose.Schema({
   isActive: {
     type: Boolean,
     default: true
-  },
-  isActivated: {
-    type: Boolean,
-    default: false
-  },
-  token: {
-    type: String,
-    default: null
-  },
-  passwordResetToken: {
-    type: String,
-    default: null
-  },
-  passwordResetExpires: {
-    type: Date,
-    default: null
   }
 }, {
   timestamps: true,
@@ -78,7 +61,6 @@ const userSchema = new mongoose.Schema({
 });
 
 // Index for faster queries
-userSchema.index({ email: 1 });
 userSchema.index({ userType: 1 });
 
 // This model stores user/customer accounts

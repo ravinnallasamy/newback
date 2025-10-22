@@ -1,11 +1,63 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const Equipment = require('../model/equipment');
+
+// Debug middleware - logs connection state for every request
+router.use((req, res, next) => {
+  const dbState = mongoose.connection.readyState;
+  const stateMap = {
+    0: 'disconnected',
+    1: 'connected', 
+    2: 'connecting',
+    3: 'disconnecting'
+  };
+  console.log(`🔍 [${req.method}] ${req.path} - DB State: ${stateMap[dbState]}`);
+  next();
+});
+
+// Ensure database connection before handling requests
+const ensureDBConnection = async (req, res, next) => {
+  if (mongoose.connection.readyState !== 1) {
+    console.log('⚠️ Database not connected, attempting to connect...');
+    try {
+      await mongoose.connect(process.env.MONGODB_URI, {
+        useNewUrlParser: true,
+        useUnifiedTopology: true,
+        serverSelectionTimeoutMS: 15000,
+        socketTimeoutMS: 20000,
+      });
+      console.log('✅ Database connection established');
+    } catch (error) {
+      console.error('❌ Failed to connect to database:', error.message);
+      return res.status(500).json({
+        success: false,
+        message: 'Database connection failed',
+        error: error.message
+      });
+    }
+  }
+  next();
+};
+
+// Apply to all routes
+router.use(ensureDBConnection);
 
 // GET all equipment
 router.get('/', async (req, res) => {
   try {
-    const { category, type, available, providerId, minPrice, maxPrice } = req.query;
+    console.log('🚀 Fetching equipment with filters...');
+    
+    const { 
+      category, 
+      type, 
+      available, 
+      providerId, 
+      minPrice, 
+      maxPrice,
+      limit = 50,
+      page = 1
+    } = req.query;
     
     // Build filter object
     let filter = { isActive: true };
@@ -20,13 +72,33 @@ router.get('/', async (req, res) => {
       if (maxPrice) filter.price.$lte = parseFloat(maxPrice);
     }
     
-    const equipment = await Equipment.find(filter)
-      .populate('providerId', 'name businessName rating')
-      .sort({ createdAt: -1 });
+    console.log('🔍 Query filter:', JSON.stringify(filter, null, 2));
     
-    res.json(equipment);
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    
+    const equipment = await Equipment.find(filter)
+      .populate('providerId', 'name businessName rating contact phone email')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(parseInt(limit));
+    
+    const totalCount = await Equipment.countDocuments(filter);
+    
+    console.log(`✅ Found ${equipment.length} equipment items out of ${totalCount} total`);
+    
+    res.json({
+      success: true,
+      data: equipment,
+      count: equipment.length,
+      totalCount: totalCount,
+      currentPage: parseInt(page),
+      totalPages: Math.ceil(totalCount / parseInt(limit)),
+      hasNextPage: skip + equipment.length < totalCount,
+      hasPrevPage: page > 1
+    });
+    
   } catch (error) {
-    console.error('Error fetching equipment:', error);
+    console.error('❌ Error fetching equipment:', error);
     res.status(500).json({ 
       success: false, 
       message: 'Error fetching equipment', 
@@ -38,8 +110,17 @@ router.get('/', async (req, res) => {
 // GET equipment by ID
 router.get('/:id', async (req, res) => {
   try {
+    console.log(`🔍 Fetching equipment with ID: ${req.params.id}`);
+    
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Invalid equipment ID format' 
+      });
+    }
+    
     const equipment = await Equipment.findById(req.params.id)
-      .populate('providerId', 'name businessName phone email rating reviewCount');
+      .populate('providerId', 'name businessName phone email rating reviewCount address');
     
     if (!equipment) {
       return res.status(404).json({ 
@@ -48,7 +129,12 @@ router.get('/:id', async (req, res) => {
       });
     }
     
-    res.json(equipment);
+    console.log(`✅ Found equipment: ${equipment.name}`);
+    
+    res.json({
+      success: true,
+      data: equipment
+    });
   } catch (error) {
     console.error('Error fetching equipment:', error);
     res.status(500).json({ 
@@ -62,6 +148,8 @@ router.get('/:id', async (req, res) => {
 // POST create new equipment
 router.post('/', async (req, res) => {
   try {
+    console.log('🆕 Creating new equipment...');
+    
     const { 
       name, category, type, description, price, address,
       providerId, providerEmail, providerName,
@@ -69,10 +157,13 @@ router.post('/', async (req, res) => {
     } = req.body;
     
     // Validate required fields
-    if (!name || !category || !type || !price || !address || !providerId) {
+    const requiredFields = ['name', 'category', 'type', 'price', 'address', 'providerId'];
+    const missingFields = requiredFields.filter(field => !req.body[field]);
+    
+    if (missingFields.length > 0) {
       return res.status(400).json({ 
         success: false, 
-        message: 'Missing required fields' 
+        message: `Missing required fields: ${missingFields.join(', ')}` 
       });
     }
     
@@ -95,11 +186,18 @@ router.post('/', async (req, res) => {
     const savedEquipment = await newEquipment.save();
     
     // Update provider's equipment count
-    const Provider = require('../model/provider');
-    await Provider.findByIdAndUpdate(
-      providerId,
-      { $inc: { totalEquipment: 1 } }
-    );
+    try {
+      const Provider = require('../model/provider');
+      await Provider.findByIdAndUpdate(
+        providerId,
+        { $inc: { totalEquipment: 1 } }
+      );
+      console.log('✅ Updated provider equipment count');
+    } catch (providerError) {
+      console.warn('⚠️ Could not update provider equipment count:', providerError.message);
+    }
+    
+    console.log(`✅ Equipment created successfully: ${savedEquipment.name}`);
     
     res.status(201).json({
       success: true,
@@ -119,18 +217,28 @@ router.post('/', async (req, res) => {
 // PUT update equipment
 router.put('/:id', async (req, res) => {
   try {
+    console.log(`✏️ Updating equipment: ${req.params.id}`);
+    
     const { 
       name, category, type, description, price, address,
       specifications, images, available, condition 
     } = req.body;
     
+    const updateData = {};
+    if (name) updateData.name = name;
+    if (category) updateData.category = category;
+    if (type) updateData.type = type;
+    if (description !== undefined) updateData.description = description;
+    if (price) updateData.price = parseFloat(price);
+    if (address) updateData.address = address;
+    if (specifications) updateData.specifications = specifications;
+    if (images) updateData.images = images;
+    if (available !== undefined) updateData.available = available;
+    if (condition) updateData.condition = condition;
+    
     const updatedEquipment = await Equipment.findByIdAndUpdate(
       req.params.id,
-      { 
-        name, category, type, description, 
-        price: price ? parseFloat(price) : undefined,
-        address, specifications, images, available, condition
-      },
+      updateData,
       { new: true, runValidators: true }
     );
     
@@ -140,6 +248,8 @@ router.put('/:id', async (req, res) => {
         message: 'Equipment not found' 
       });
     }
+    
+    console.log(`✅ Equipment updated: ${updatedEquipment.name}`);
     
     res.json({
       success: true,
@@ -159,6 +269,8 @@ router.put('/:id', async (req, res) => {
 // PATCH update equipment (partial update)
 router.patch('/:id', async (req, res) => {
   try {
+    console.log(`🔧 Partial update for equipment: ${req.params.id}`);
+    
     const updates = req.body;
     
     // Convert price to number if present
@@ -197,6 +309,8 @@ router.patch('/:id', async (req, res) => {
 // DELETE equipment (soft delete)
 router.delete('/:id', async (req, res) => {
   try {
+    console.log(`🗑️ Soft deleting equipment: ${req.params.id}`);
+    
     const equipment = await Equipment.findByIdAndUpdate(
       req.params.id,
       { isActive: false, available: false },
@@ -211,11 +325,18 @@ router.delete('/:id', async (req, res) => {
     }
     
     // Update provider's equipment count
-    const Provider = require('../model/provider');
-    await Provider.findByIdAndUpdate(
-      equipment.providerId,
-      { $inc: { totalEquipment: -1 } }
-    );
+    try {
+      const Provider = require('../model/provider');
+      await Provider.findByIdAndUpdate(
+        equipment.providerId,
+        { $inc: { totalEquipment: -1 } }
+      );
+      console.log('✅ Updated provider equipment count after deletion');
+    } catch (providerError) {
+      console.warn('⚠️ Could not update provider equipment count:', providerError.message);
+    }
+    
+    console.log(`✅ Equipment soft deleted: ${equipment.name}`);
     
     res.json({
       success: true,
@@ -235,15 +356,21 @@ router.delete('/:id', async (req, res) => {
 // GET equipment by category
 router.get('/category/:category', async (req, res) => {
   try {
+    console.log(`📂 Fetching equipment by category: ${req.params.category}`);
+    
     const equipment = await Equipment.find({ 
       category: req.params.category,
       isActive: true,
       available: true 
     }).populate('providerId', 'name businessName rating');
     
+    console.log(`✅ Found ${equipment.length} items in category: ${req.params.category}`);
+    
     res.json({
       success: true,
-      data: equipment
+      data: equipment,
+      count: equipment.length,
+      category: req.params.category
     });
   } catch (error) {
     console.error('Error fetching equipment by category:', error);
@@ -259,6 +386,8 @@ router.get('/category/:category', async (req, res) => {
 router.get('/search/:query', async (req, res) => {
   try {
     const query = req.params.query;
+    console.log(`🔍 Searching equipment for: "${query}"`);
+    
     const equipment = await Equipment.find({
       $and: [
         { isActive: true },
@@ -273,9 +402,13 @@ router.get('/search/:query', async (req, res) => {
       ]
     }).populate('providerId', 'name businessName rating');
     
+    console.log(`✅ Search found ${equipment.length} results for: "${query}"`);
+    
     res.json({
       success: true,
-      data: equipment
+      data: equipment,
+      count: equipment.length,
+      query: query
     });
   } catch (error) {
     console.error('Error searching equipment:', error);
@@ -283,6 +416,92 @@ router.get('/search/:query', async (req, res) => {
       success: false, 
       message: 'Error searching equipment', 
       error: error.message 
+    });
+  }
+});
+
+// TEST endpoint - Simple query without complex filters
+router.get('/test/simple', async (req, res) => {
+  try {
+    console.log('🧪 Testing simple equipment query...');
+    
+    const equipment = await Equipment.find({})
+      .limit(5)
+      .select('name category type price available');
+    
+    console.log(`✅ Simple test found ${equipment.length} items`);
+    
+    res.json({
+      success: true,
+      data: equipment,
+      count: equipment.length,
+      note: 'Simple test query successful'
+    });
+    
+  } catch (error) {
+    console.error('❌ Simple test failed:', error);
+    
+    // Fallback mock data
+    const mockEquipment = [
+      {
+        _id: '1',
+        name: 'John Deere Tractor',
+        category: 'Tractors',
+        type: 'Utility Tractor',
+        price: 200,
+        available: true
+      },
+      {
+        _id: '2',
+        name: 'Combine Harvester',
+        category: 'Harvesters',
+        type: 'Combine Harvester',
+        price: 500,
+        available: true
+      }
+    ];
+    
+    res.json({
+      success: true,
+      data: mockEquipment,
+      count: mockEquipment.length,
+      note: 'Using mock data - DB connection issue'
+    });
+  }
+});
+
+// Health check endpoint
+router.get('/health/check', async (req, res) => {
+  try {
+    const dbState = mongoose.connection.readyState;
+    const stateMap = {
+      0: 'disconnected',
+      1: 'connected',
+      2: 'connecting',
+      3: 'disconnecting'
+    };
+    
+    // Test a simple query
+    const count = await Equipment.countDocuments({});
+    
+    res.json({
+      success: true,
+      database: {
+        state: stateMap[dbState],
+        readyState: dbState,
+        equipmentCount: count
+      },
+      timestamp: new Date().toISOString()
+    });
+    
+  } catch (error) {
+    res.json({
+      success: false,
+      database: {
+        state: 'error',
+        error: error.message
+      },
+      timestamp: new Date().toISOString()
     });
   }
 });

@@ -89,22 +89,6 @@ const providerSchema = new mongoose.Schema({
     type: Boolean,
     default: true
   },
-  isActivated: {
-    type: Boolean,
-    default: false
-  },
-  token: {
-    type: String,
-    default: null
-  },
-  passwordResetToken: {
-    type: String,
-    default: null
-  },
-  passwordResetExpires: {
-    type: Date,
-    default: null
-  },
 
   // Statistics
   totalEquipment: {
@@ -132,10 +116,9 @@ const providerSchema = new mongoose.Schema({
 });
 
 // Indexes for faster queries
-providerSchema.index({ email: 1 });
 providerSchema.index({ businessName: 1 });
 providerSchema.index({ businessType: 1 });
-providerSchema.index({ isActive: 1, isActivated: 1 });
+providerSchema.index({ isActive: 1 });
 
 // This model stores provider accounts
 module.exports = mongoose.model('Provider', providerSchema, 'providers');

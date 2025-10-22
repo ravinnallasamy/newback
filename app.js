@@ -10,6 +10,16 @@
  * Purpose: Educational project for learning full-stack development
  */
 
+// ========== FIX: Load environment variables FIRST ==========
+require('dotenv').config();
+process.env.PORT = '5000';
+// Debug environment variables
+console.log('🔍 Environment Debug:');
+console.log('PORT from process.env:', process.env.PORT);
+console.log('NODE_ENV from process.env:', process.env.NODE_ENV);
+console.log('Current working directory:', process.cwd());
+console.log('----------------------------------------');
+
 // Import essential Node.js modules for web server functionality
 const createError = require('http-errors');
 const express = require('express');
@@ -179,7 +189,6 @@ app.get('/health', (req, res) => {
     memory: process.memoryUsage(),
     services: {
       database: 'MongoDB',
-      email: config.isEmailConfigured() ? 'Nodemailer/Gmail (Configured)' : 'Nodemailer/Gmail (Not Configured)', // UPDATED
       authentication: 'JWT',
       rateLimiting: 'Enabled'
     }
@@ -228,13 +237,6 @@ app.get('/', (req, res) => {
           margin: 20px 0; 
           border-left: 4px solid #4CAF50;
         }
-        .warning { 
-          background: #fff3cd; 
-          padding: 15px; 
-          border-radius: 5px; 
-          margin: 20px 0; 
-          border-left: 4px solid #ffc107;
-        }
         .endpoints { 
           text-align: left; 
           margin: 30px 0; 
@@ -273,14 +275,7 @@ app.get('/', (req, res) => {
         </div>
         
         <p><strong>Environment:</strong> ${config.nodeEnv}</p>
-        <p><strong>Email Service:</strong> ${config.isEmailConfigured() ? '✅ Nodemailer/Gmail Configured' : '⚠️ Nodemailer/Gmail Not Configured'}</p> <!-- UPDATED -->
         <p><strong>Database:</strong> ${config.mongodb.uri.includes('localhost') ? '🔧 Development' : '☁️ Production'}</p>
-        
-        ${!config.isEmailConfigured() ? `
-          <div class="warning">
-            <strong>⚠️ Email service not configured:</strong> Activation emails will not be sent until Gmail is properly configured.
-          </div>
-        ` : ''}
         
         <div class="endpoints">
           <h3>📊 Available Endpoints:</h3>
@@ -370,15 +365,10 @@ const startServer = async () => {
     await connectDB();
     console.log('✅ MongoDB connected successfully');
 
-    // Check email configuration - UPDATED
-    if (config.isEmailConfigured()) {
-      console.log('✅ Email service (Nodemailer/Gmail) is configured and ready');
-    } else {
-      console.log('⚠️  Email service (Nodemailer/Gmail) is not configured. Activation emails will not be sent.');
-    }
-
     // Start the server after successful database connection
     const PORT = config.port;
+    console.log(`🔧 Attempting to start server on port: ${PORT}`);
+    
     const server = app.listen(PORT, '0.0.0.0', () => {
       console.log(`\n🎉 Server successfully started!`);
       console.log(`📍 Port: ${PORT}`);
@@ -387,12 +377,11 @@ const startServer = async () => {
       console.log(`🔗 Network: http://0.0.0.0:${PORT}`);
       console.log(`🔗 Backend URL: ${config.urls.backend}`);
       console.log(`🔗 Frontend URL: ${config.urls.frontend}`);
-      console.log(`📧 Email Service: ${config.isEmailConfigured() ? 'Nodemailer/Gmail ✅' : 'Not Configured ⚠️'}`); // UPDATED
       console.log(`🔒 Security: Helmet ✅ CORS ✅ Rate Limiting ✅ Trust Proxy ✅`);
       console.log(`\n🚀 Application is ready to accept requests!\n`);
     });
 
-    // Enhanced graceful shutdown handling - FIXED VERSION
+    // Enhanced graceful shutdown handling
     const gracefulShutdown = (signal) => {
       console.log(`\n🛑 Received ${signal}. Shutting down gracefully...`);
       console.log('⏳ Closing HTTP server...');
@@ -401,7 +390,7 @@ const startServer = async () => {
         console.log('✅ HTTP server closed.');
         console.log('⏳ Closing database connections...');
         
-        // Close MongoDB connection - FIXED: Use promises
+        // Close MongoDB connection
         const mongoose = require('mongoose');
         mongoose.connection.close(false).then(() => {
           console.log('✅ Database connections closed.');
@@ -442,8 +431,12 @@ process.on('unhandledRejection', (err, promise) => {
   console.log('🔄 Restarting server...');
   process.exit(1);
 });
+require('dotenv').config();
 
+console.log('🔧 FORCED PORT:', process.env.PORT);
 // Start the application
-startServer();
-
+if (require.main === module) {
+  // Start the application
+  startServer();
+}
 module.exports = app;
